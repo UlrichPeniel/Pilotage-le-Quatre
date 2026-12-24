@@ -11,7 +11,7 @@ Logiciel de gestion de l'agence et espace client. Un serveur Node.js, une base S
 
 À savoir :
 - La formule gratuite de Vercel n'autorise qu'un passage automatique par jour. Les posts programmés et les relances partent aussi dès que quelqu'un a le logiciel ouvert. Pour un envoi à la minute, même quand personne n'est connecté, il faut la formule Pro et remplacer `0 6 * * *` par `* * * * *` dans `vercel.json`.
-- Si la page annonce « Base de données absente », la base existe mais n'est pas reliée au projet, ou le déploiement date d'avant : reliez-la dans « Storage », puis « Redeploy ».
+- Si la page annonce « Réglages Vercel à compléter », elle cite ce qui manque. Un élément déjà créé peut ne pas être relié au projet, ou le déploiement dater d’avant : reliez-le dans « Storage » (environnement Production coché), puis « Redeploy ».
 - Domaine personnel : ajoutez-le dans Vercel, puis créez la variable `BASE_URL` avec l'adresse complète.
 - Données fictives pour essayer : variable `DEMO_DATA` à `1` avant la première ouverture (mot de passe « demonstration »). Ne l'utilisez pas sur l'adresse définitive.
 

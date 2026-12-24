@@ -10,16 +10,16 @@ const blobEnv = () => { const e = process.env; for (const n of ['BLOB_READ_WRITE
 let ready;
 function boot() {
   const url = database(), secret = process.env.APP_SECRET;
-  if (!url) throw new Error('Base de données absente : reliez une base Postgres au projet dans Vercel, puis redéployez');
-  if (!secret || secret.length < 16) throw new Error('Variable APP_SECRET absente ou trop courte (16 caractères au minimum)');
-  if (!blobEnv()) throw new Error('Stockage des fichiers absent : reliez un espace Blob privé au projet dans Vercel, puis redéployez');
+  // Tout ce qui manque est annoncé en une fois.
+  const miss = [!url && 'une base Postgres (Neon) reliée au projet', !blobEnv() && 'un espace Blob privé relié au projet', !(secret?.length >= 16) && (secret ? 'une variable APP_SECRET d’au moins 16 caractères' : 'la variable APP_SECRET')].filter(Boolean);
+  if (miss.length) throw new Error(`Réglages Vercel à compléter, puis redéployer. Il manque : ${miss.join(' ; ')}.`);
   const host = process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL;
   return cloud({ store: new CloudStore({ url, secret }), baseUrl: process.env.BASE_URL || `https://${host}`, setupCode: process.env.SETUP_CODE || secret, seedDemo: process.env.DEMO_DATA === '1' });
 }
 
 export default async function handler(req, res) {
   let x; try { x = await (ready ||= Promise.resolve().then(boot)); }
-  catch (e) { ready = null; console.error(e); res.writeHead(503, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); const known = /^(Base|Variable|Stockage)/.test(e.message); return res.end(JSON.stringify({ error: known ? e.message : 'Base de données injoignable : vérifiez la connexion dans Vercel' })); }
+  catch (e) { ready = null; console.error(e); res.writeHead(503, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); const known = /^Réglages Vercel/.test(e.message); return res.end(JSON.stringify({ error: known ? e.message : 'Base de données injoignable : vérifiez la connexion dans Vercel' })); }
   // Appel planifié (Vercel Cron ou autre service). Sans effet s'il vient de passer.
   if (req.url.split('?')[0] === '/api/taches') { await x.background(); res.writeHead(204); return res.end(); }
   if (!(await x.handle(req, res))) { res.writeHead(404); res.end(); }
