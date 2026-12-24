@@ -11,6 +11,7 @@ Logiciel de gestion de l'agence et espace client. Un serveur Node.js, une base S
 
 À savoir :
 - La formule gratuite de Vercel n'autorise qu'un passage automatique par jour. Les posts programmés et les relances partent aussi dès que quelqu'un a le logiciel ouvert. Pour un envoi à la minute, même quand personne n'est connecté, il faut la formule Pro et remplacer `0 6 * * *` par `* * * * *` dans `vercel.json`.
+- Si la page annonce « Base de données absente », la base existe mais n'est pas reliée au projet, ou le déploiement date d'avant : reliez-la dans « Storage », puis « Redeploy ».
 - Domaine personnel : ajoutez-le dans Vercel, puis créez la variable `BASE_URL` avec l'adresse complète.
 - Données fictives pour essayer : variable `DEMO_DATA` à `1` avant la première ouverture (mot de passe « demonstration »). Ne l'utilisez pas sur l'adresse définitive.
 
@@ -65,12 +66,35 @@ Dans **Paramètres** : identité de l'agence (RCCM, NCC, coordonnées de règlem
 | Client approbateur | Ses marques, validation et dépôt de fichiers |
 | Client en consultation | Ses marques, sans validation |
 
-## Connexions (Paramètres, Connexions)
+## Créer les visuels
 
+1. **Direction artistique** : dossier client, puis la marque. Couleurs, logos (dont une version pour fond foncé), polices, style, choses à éviter et jusqu'à huit images de référence. Elle guide les légendes, les images IA et les visuels.
+2. **Modèles** : Documents, Modèles de visuels. Partez d'un modèle fourni ou ajoutez un calque PNG transparent exporté de Photoshop ou Illustrator, puis placez les zones photo, titre, texte et logo.
+3. **Composer** : dans un contenu, « Composer ou créer avec l'IA ». L'IA crée la photo sans texte ni logo ; le logiciel pose ensuite le texte exact et le vrai logo. Rien ne part sans la validation habituelle.
+
+## Connexions (Paramètres)
+
+**Messagerie**
 - **E-mails** : serveur SMTP pour les devis, factures et relances ; IMAP pour ranger les réponses des clients dans leur dossier. Utilisez un mot de passe d'application si votre messagerie en propose.
 - **WhatsApp Business** : identifiant du numéro et jeton permanent du compte Meta Business. Une relance envoyée par l'agence exige un modèle approuvé par Meta avec quatre variables : client, numéro, montant, échéance. Adresse du webhook : `https://votre-domaine/webhooks/whatsapp`.
-- **IA** : clé API Anthropic. Le modèle est appelé seulement quand quelqu'un demande un texte, et chaque appel est facturé sur ce compte.
-- **Comptes sociaux** : Facebook, Instagram et LinkedIn publient images et textes automatiquement avec un jeton par compte. Les applications Meta et LinkedIn doivent obtenir leurs autorisations de publication auprès de ces plateformes.
+
+**IA et Canva**
+- **Textes** : clé API Anthropic. Chaque génération est facturée sur ce compte.
+- **Images** : clé API Google Gemini avec facturation activée, environ 0,07 $ par image. Google ajoute une marque invisible (SynthID) à chaque image.
+- **Canva** : formule Canva payante, intégration créée sur canva.dev, adresse de retour `https://votre-domaine/api/oauth/retour`, puis bouton « Connecter Canva ». Les modèles doivent être publiés comme modèles de marque avec des champs à remplir.
+
+**Applications et comptes sociaux**
+
+| Réseau | Publie seul | Ce qu'il faut |
+|---|---|---|
+| Facebook | Texte, image, carrousel, vidéo, story | Application Meta validée, identifiant de la page et jeton |
+| Instagram | Image, carrousel, vidéo (Reel), story | Compte professionnel, application Meta validée, identifiant et jeton |
+| LinkedIn | Texte, image, carrousel d'images, vidéo | Accès « Community Management API », identifiant de la page et jeton |
+| TikTok | Vidéo, image, carrousel | Application TikTok ; domaine vérifié chez TikTok pour les images ; avant l'audit de TikTok, les posts restent privés |
+| X | Texte, image, 2 à 4 images, vidéo | Application X avec crédits prépayés (environ 0,015 $ par post, 0,20 $ avec un lien) |
+| YouTube | Vidéo | Projet Google Cloud avec l'API YouTube Data v3 |
+
+Pour TikTok, X et YouTube : remplissez d'abord l'application dans « Applications », déclarez l'adresse de retour affichée, puis ouvrez le compte dans « Comptes sociaux » et cliquez sur « Connecter ». L'accès se renouvelle ensuite tout seul.
 
 Tant qu'une connexion n'est pas réglée, le reste fonctionne ; l'envoi concerné affiche une erreur claire.
 
@@ -91,7 +115,8 @@ La direction peut aussi tout exporter depuis **Paramètres, Journal**.
 ## Limites connues
 
 - **Facture normalisée (FNE)** : le logiciel n'est pas relié à la plateforme de la DGI. La facture se certifie là-bas, puis sa référence et son PDF se rattachent ici. Le PDF du logiciel porte la mention « non certifié FNE » tant que la référence manque.
-- TikTok, X, YouTube, les vidéos, les stories et les carrousels se publient à la main, avec un rappel à l'heure prévue.
+- Les envois vers les réseaux, Google et Canva ont été vérifiés contre de faux services. Faites un premier essai réel par compte avant de programmer un client.
+- Fichiers : 500 Mo au maximum. Un envoi de vidéo doit tenir en moins de cinq minutes sur Vercel.
 - Les statistiques et les dépenses publicitaires se saisissent ou s'importent en fichier.
 - Les résultats financiers sont des estimations de gestion. Ils ne remplacent pas la comptabilité.
 - Un seul serveur à la fois sur un dossier de données.

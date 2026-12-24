@@ -1,6 +1,8 @@
 // Cœur métier : droits par rôle, règles, enchaînements et tâches automatiques.
 // Tourne sur le serveur (données SQLite) et dans l'aperçu de démonstration (données en mémoire).
 import { S, COLLS, isClient, ROLES, STEPS, CONTENT, LEGAL } from './schema.js';
+import { checkPost, cleanOptions, mediaOf } from './rules.js';
+import { cleanZones, imagePrompt, PRESETS, SIZES, styleText } from './designs.js';
 import { byId, sum, addDays, addMonths, days, totals, issued, sign, invoiceState, missionCost, reportData, targetPlan, monthEnd } from './calc.js';
 
 export class AppError extends Error { constructor(m, code = 400) { super(m); this.code = code; } }
@@ -9,7 +11,11 @@ const bad = (m) => { throw new AppError(m); };
 const FINANCE = ['invoices', 'payments', 'expenses'];
 const CRM = ['opportunities', 'quotes', 'contacts'];
 const SYSTEM = ['audit', 'files', 'notifications', 'reminders', 'settings'];
-const TEAM_WRITE = ['tasks', 'times', 'events', 'checklists', 'documents', 'strategies', 'contents', 'campaigns', 'metrics', 'reports', 'messages', 'highlights'];
+const TEAM_WRITE = ['tasks', 'times', 'events', 'checklists', 'documents', 'strategies', 'contents', 'campaigns', 'metrics', 'reports', 'messages', 'highlights', 'designs'];
+const CONNECT = ['smtp', 'imap', 'whatsapp', 'anthropic', 'images', 'canva', 'tiktok', 'x', 'google']; // réglages contenant des clés
+const HIDDEN = ['pass', 'token', 'refresh', 'key', 'secret', 'appSecret', 'verify'];
+const DA = ['tone', 'guidelines', 'audience', 'color1', 'color2', 'color3', 'logoFileId', 'logoLightId', 'fontTitleId', 'fontTextId', 'style', 'avoid', 'refIds'];
+const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null) || (!a && !b) || ((Array.isArray(a) || a == null) && (Array.isArray(b) || b == null) && !(a?.length || b?.length));
 const slug = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 export const dupKey = (r) => [r.brandId, r.date, slug(r.channel), slug(r.theme)].join('|');
 
@@ -64,6 +70,7 @@ export class App {
       case 'checklists': return d.missionId ? mis(d.missionId) : true;
       case 'contents': case 'strategies': case 'campaigns': return mis(d.missionId);
       case 'accounts': case 'metrics': return brand(d.brandId);
+      case 'designs': return !d.brandId || brand(d.brandId);
       case 'reports': return brand(d.brandId);
       case 'messages': return d.missionId ? mis(d.missionId) : crm;
       case 'documents': if (LEGAL.includes(d.type) && !fin && d.createdBy !== u.id) return false; return d.missionId ? mis(d.missionId) : d.brandId ? brand(d.brandId) : d.clientId ? crm : u.role === 'equipe';
@@ -98,13 +105,13 @@ export class App {
   }
   fileVisible(u, f) {
     if (f.createdBy === u.id) return true; const has = (c, get) => this.db[c].some((d) => get(d).includes(f.id) && this.sees(u, c, d)); const client = isClient(u);
-    return has('documents', (d) => (client ? [d.versions?.at(-1)?.fileId] : (d.versions || []).map((v) => v.fileId))) || has('contents', (d) => [d.visualFileId]) || has('messages', (d) => d.fileIds || []) || has('brands', (d) => [d.logoFileId])
-      || has('invoices', (d) => [d.fneFileId]) || (!client && (has('expenses', (d) => [d.fileId]) || has('payments', (d) => [d.fileId]) || has('templates', (d) => [d.fileId])));
+    return has('documents', (d) => (client ? [d.versions?.at(-1)?.fileId] : (d.versions || []).map((v) => v.fileId))) || has('contents', (d) => [d.visualFileId, ...(d.mediaIds || []), ...(client ? [] : [d.compose?.photoId, ...(d.imageIds || []), ...(d.versions || []).flatMap((v) => [v.visualFileId, ...(v.mediaIds || [])])])]) || has('messages', (d) => d.fileIds || []) || has('brands', (d) => (client ? [d.logoFileId] : [d.logoFileId, d.logoLightId, d.fontTitleId, d.fontTextId, ...(d.refIds || [])]))
+      || has('invoices', (d) => [d.fneFileId]) || (!client && (has('expenses', (d) => [d.fileId]) || has('payments', (d) => [d.fileId]) || has('templates', (d) => [d.fileId]) || has('designs', (d) => [d.overlayId])));
   }
   redact(u, c, d) {
-    const { hash, invite, ...x } = d; if (u.role === 'direction') { if (c === 'accounts') { x.hasToken = !!x.token; delete x.token; } if (c === 'users') x.pending = !!invite; return x; }
+    const { hash, invite, ...x } = d; if (u.role === 'direction') { if (c === 'accounts') { x.hasToken = !!x.token; delete x.token; delete x.refresh; } if (c === 'users') x.pending = !!invite; return x; }
     const pick = (...k) => Object.fromEntries(['id', 'createdAt', 'updatedAt', ...k].filter((n) => n in x).map((n) => [n, x[n]]));
-    if (c === 'accounts') { delete x.token; }
+    if (c === 'accounts') { delete x.token; delete x.refresh; }
     if (c === 'missions' && !this.can(u, 'finance')) for (const k of ['price', 'budgetExpenses', 'marginThreshold']) delete x[k];
     if (c === 'offers' && !this.can(u, 'crm')) delete x.price;
     if (c === 'clients' && !isClient(u) && !this.can(u, 'crm') && !this.can(u, 'finance')) return pick('name', 'type', 'sector');
@@ -112,7 +119,7 @@ export class App {
     if (c === 'missions') return pick('name', 'clientId', 'brandId', 'status', 'start', 'end', 'managerId', 'steps', 'validation', 'pole');
     if (c === 'clients') return pick('name', 'showBilling');
     if (c === 'users') return d.id === u.id ? pick('name', 'email', 'role', 'brandIds', 'active') : pick('name', 'role');
-    if (c === 'contents') return { ...pick('missionId', 'brandId', 'theme', 'channel', 'format', 'date', 'time', 'caption', 'visualFileId', 'status', 'link', 'publishedAt', 'sharedAt', 'simulated'), needsClient: this.needsClient(d), comments: (d.comments || []).filter((k) => !k.internal) };
+    if (c === 'contents') return { ...pick('missionId', 'brandId', 'theme', 'channel', 'format', 'date', 'time', 'caption', 'visualFileId', 'mediaIds', 'status', 'link', 'publishedAt', 'sharedAt', 'simulated'), needsClient: this.needsClient(d), comments: (d.comments || []).filter((k) => !k.internal) };
     if (c === 'documents') return { ...x, versions: (x.versions || []).slice(-1) };
     if (c === 'strategies') { delete x.versions; return x; }
     if (c === 'quotes') { delete x.versions; delete x.opportunityId; return x; }
@@ -122,10 +129,10 @@ export class App {
     return x;
   }
   publicSettings(u) {
-    const { smtp, imap, whatsapp, anthropic, ...s } = this.cfg; const pub = { company: s.company || {}, invoice: s.invoice || {}, id: 'main' };
+    const s = Object.fromEntries(Object.entries(this.cfg).filter(([k]) => !CONNECT.includes(k))); const pub = { company: s.company || {}, invoice: s.invoice || {}, id: 'main' };
     if (isClient(u)) return pub; if (u.role !== 'direction') return { ...s, opening: this.can(u, 'finance') ? s.opening : undefined, plans: this.can(u, 'finance') ? s.plans : undefined };
-    const mask = (o = {}) => ({ ...o, ...Object.fromEntries(['pass', 'token', 'key', 'appSecret', 'verify'].filter((k) => o[k]).map((k) => [k, '••••••'])) });
-    return { ...s, smtp: mask(smtp), imap: mask(imap), whatsapp: mask(whatsapp), anthropic: mask(anthropic) };
+    const mask = (o = {}) => ({ ...o, ...Object.fromEntries(HIDDEN.filter((k) => o[k]).map((k) => [k, '••••••'])) });
+    return { ...s, ...Object.fromEntries(CONNECT.map((k) => [k, mask(this.cfg[k])])) };
   }
   state(u) {
     const out = {}; for (const c of COLLS) if (c !== 'settings') out[c] = (c === 'audit' ? this.db.audit.slice(-400) : c === 'notifications' ? this.db.notifications.filter((n) => n.userId === u.id).slice(-60) : this.db[c]).filter((d) => this.sees(u, c, d)).map((d) => this.redact(u, c, d));
@@ -149,7 +156,8 @@ export class App {
     }
     if ('lines' in out) out.lines = (Array.isArray(out.lines) ? out.lines : []).map((l) => ({ label: String(l.label || ''), qty: Number(l.qty) || 0, price: Math.round(Number(l.price) || 0), nature: ['media', 'production'].includes(l.nature) ? l.nature : 'honoraires', offerId: l.offerId || null })).filter((l) => l.label || l.price);
     if (out.period && !/^\d{4}-(0[1-9]|1[0-2])$/.test(out.period)) bad('Le mois doit être au format AAAA-MM');
-    for (const k of ['color1', 'color2']) if (out[k] && !/^#[0-9a-f]{6}$/i.test(out[k])) bad('Les couleurs doivent être au format #RRGGBB');
+    if (out.options) out.options = cleanOptions(out.options); if (c === 'designs' && 'zones' in out) out.zones = cleanZones(out.zones); if (out.refIds?.length > 8) bad('Huit images de référence au maximum');
+    for (const k of ['color1', 'color2', 'color3']) if (out[k] && !/^#[0-9a-f]{6}$/i.test(out[k])) bad('Les couleurs doivent être au format #RRGGBB');
     return out;
   }
   // Tout élément cité doit exister et être visible par la personne qui écrit.
@@ -169,7 +177,7 @@ export class App {
     if (isClient(u)) { if (op === 'create' && (c === 'messages' || c === 'documents')) return; no(); }
     if (c === 'times') { if (d.userId !== u.id) no('Vous ne pouvez saisir que vos propres heures'); return; }
     if (c === 'messages' && op !== 'create') no();
-    if (TEAM_WRITE.includes(c)) return; if (['clients', 'brands', ...CRM].includes(c) && this.can(u, 'crm')) return; if (FINANCE.includes(c) && this.can(u, 'finance')) return;
+    if (TEAM_WRITE.includes(c) || (c === 'brands' && op === 'update' && u.role === 'equipe')) return; if (['clients', 'brands', ...CRM].includes(c) && this.can(u, 'crm')) return; if (FINANCE.includes(c) && this.can(u, 'finance')) return;
     if (c === 'missions' && op === 'update' && d.managerId === u.id) return;
     no();
   }
@@ -188,7 +196,7 @@ export class App {
   update(u, c, id, input) {
     return this.tx(() => {
       const old = byId(this.db[c] || [], id); if (!S[c] || !this.sees(u, c, old)) bad('Élément introuvable'); this.guard(u, c, 'update', old);
-      let p = this.clean(c, input); if (S[c].f.token && !p.token) delete p.token;
+      let p = this.clean(c, input); if (c === 'brands' && !this.can(u, 'crm')) for (const k of Object.keys(p)) if (!DA.includes(k)) delete p[k]; if (S[c].f.token && !p.token) delete p.token;
       if (c === 'missions' && !this.can(u, 'finance')) for (const k of ['price', 'budgetHours', 'budgetExpenses', 'marginThreshold', 'clientId', 'brandId']) delete p[k];
       const changed = Object.fromEntries(Object.entries(p).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(old[k] ?? null)));
       if (!Object.keys(changed).length) return this.redact(u, c, old);
@@ -232,10 +240,13 @@ export class App {
       else { const e = byId(this.db.expenses, d.expenseId); if (e.status === 'estimee') bad('Passez la dépense en « Validée » avant de la payer'); const b = e.amount + (e.tax || 0) - sum(this.db.payments.filter((p) => p.expenseId === e.id && p.id !== old?.id), (p) => p.amount); if (d.amount > b) bad(`Le montant dépasse le solde dû (${b} FCFA)`); }
     },
     expenses(u, d, old) { if (d.kind === 'directe' && !d.missionId) bad('Rattachez cette dépense directe à une mission'); if (old && this.db.payments.some((p) => p.expenseId === old.id)) { const paid = sum(this.db.payments.filter((p) => p.expenseId === old.id), (p) => p.amount); if (d.amount + (d.tax || 0) < paid) bad('Le montant ne peut pas être inférieur à ce qui est déjà payé'); } d.recurring ||= 'aucune'; d.nature ||= 'general'; },
+    accounts(u, d, old) { if (old && (old.channel !== d.channel || old.brandId !== d.brandId)) { if (d.token === old.token) d.token = null; d.refresh = null; d.expiresAt = null; } },
+    designs(u, d, old) { d.size ||= 'portrait'; d.bg ||= 'c1'; if (!old && !d.zones?.length) d.zones = cleanZones(PRESETS.photo.zones); },
     contents(u, d, old) {
+      if (d.compose) { const k = d.compose; d.compose = Object.fromEntries(['designId', 'titre', 'texte', 'photoId', 'size', 'scene'].filter((x) => k[x]).map((x) => [x, String(k[x]).slice(0, 3000)])); if (d.compose.photoId && d.compose.photoId !== old?.compose?.photoId && !this.sees(u, 'files', byId(this.db.files, d.compose.photoId))) no(); }
       if (!old) { Object.assign(d, { status: 'brouillon', comments: [], versions: [], attempts: 0 }); return; } if (['publie', 'en_envoi'].includes(old.status)) bad('Ce contenu est déjà publié');
-      const keys = ['theme', 'channel', 'format', 'caption', 'brief', 'visualFileId', 'accountId', 'missionId']; const edited = keys.some((k) => (d[k] ?? null) !== (old[k] ?? null));
-      if (edited) { d.versions = [...(old.versions || []), { at: this.now, by: u.name, caption: old.caption || '', visualFileId: old.visualFileId || null, theme: old.theme }].slice(-20); if (['approuve', 'programme', 'echec'].includes(old.status)) { d.status = 'en_validation'; d.comments = [...(old.comments || []), { at: this.now, by: u.name, text: 'Contenu modifié après approbation : nouvelle validation demandée.' }]; this.askApproval(d); } }
+      const keys = ['theme', 'channel', 'format', 'caption', 'brief', 'visualFileId', 'mediaIds', 'options', 'accountId', 'missionId']; const edited = keys.some((k) => !same(d[k], old[k]));
+      if (edited) { d.versions = [...(old.versions || []), { at: this.now, by: u.name, caption: old.caption || '', visualFileId: old.visualFileId || null, mediaIds: old.mediaIds || [], theme: old.theme }].slice(-20); if (['approuve', 'programme', 'echec'].includes(old.status)) { d.status = 'en_validation'; d.comments = [...(old.comments || []), { at: this.now, by: u.name, text: 'Contenu modifié après approbation : nouvelle validation demandée.' }]; this.askApproval(d); } }
       if (old.status === 'programme' && (!d.date || !d.time)) bad('Un contenu programmé garde une date et une heure');
     },
     documents(u, d, old, input) {
@@ -308,7 +319,7 @@ export class App {
   async publish(id) {
     const c = byId(this.db.contents, id), a = byId(this.db.accounts, c.accountId);
     this.tx(() => this.set('contents', id, { status: 'en_envoi', attempts: (c.attempts || 0) + 1, attemptAt: this.now, error: null }));
-    try { if (!this.env.publish) throw new Error('Publication automatique non configurée'); const r = await this.env.publish({ content: c, account: a, file: byId(this.db.files, c.visualFileId) }); this.tx(() => { this.set('contents', id, { status: 'publie', link: r.link || null, extId: r.id || null, publishedAt: this.now, simulated: !!r.simulated, sharedAt: c.sharedAt || this.now }); this.audit(null, r.simulated ? 'Publication simulée' : 'Publication', 'contents', id, c.theme); }); }
+    try { if (!this.env.publish) throw new Error('Publication automatique non configurée'); const files = mediaOf(c).map((i) => byId(this.db.files, i)), wrong = checkPost(c, files); if (wrong.length) throw new Error(wrong.join('. ')); const r = await this.env.publish({ content: c, account: a, files }); this.tx(() => { this.set('contents', id, { status: 'publie', link: r.link || null, extId: r.id || null, publishedAt: this.now, simulated: !!r.simulated, sharedAt: c.sharedAt || this.now }); this.audit(null, r.simulated ? 'Publication simulée' : 'Publication', 'contents', id, c.theme); }); }
     catch (e) { this.tx(() => { this.set('contents', id, { status: 'echec', error: e.message, maybeSent: !!e.uncertain }); this.audit(null, 'Publication en échec', 'contents', id, c.theme); this.notify([byId(this.db.missions, c.missionId)?.managerId, ...this.bosses()], `Publication en échec : ${c.theme}`, 'contenus'); }); }
   }
   // Passage régulier : publications à l'heure, relances, charges récurrentes, rappels et rapports.
@@ -368,7 +379,7 @@ const ACTIONS = {
     if (to === 'en_validation') { this.team(u); from('brouillon', 'a_corriger'); if (!c.caption && !c.visualFileId) bad('Ajoutez une légende ou un visuel avant de soumettre'); p = { status: to, sharedAt: c.sharedAt || null }; const d = { ...c, ...p }; this.askApproval(d); p.sharedAt = d.sharedAt; }
     else if (to === 'approuve') { from('en_validation'); decide(); p = { status: to, approvedBy: u.name, approvedAt: this.now, comments: note(comment || 'Approuvé') }; }
     else if (to === 'a_corriger') { from('en_validation'); decide(); if (!comment) bad('Précisez la correction attendue'); p = { status: to, comments: note(comment) }; }
-    else if (to === 'programme') { this.team(u); from('approuve', 'echec'); if (!c.date || !c.time) bad('Choisissez une date et une heure'); if (`${c.date}T${c.time}` < this.now.slice(0, 16)) bad('La date de publication est passée'); const a = byId(this.db.accounts, c.accountId); if (!a || a.brandId !== c.brandId || a.channel !== c.channel) bad(`Choisissez le compte ${c.channel} de cette marque`); if (a.mode === 'api' && a.formats?.length && !a.formats.includes(c.format)) bad(`Le format « ${c.format} » n’est pas validé pour ce compte`); p = { status: to, prompted: false, error: null, maybeSent: false }; }
+    else if (to === 'programme') { this.team(u); from('approuve', 'echec'); if (!c.date || !c.time) bad('Choisissez une date et une heure'); if (`${c.date}T${c.time}` < this.now.slice(0, 16)) bad('La date de publication est passée'); const a = byId(this.db.accounts, c.accountId); if (!a || a.brandId !== c.brandId || a.channel !== c.channel) bad(`Choisissez le compte ${c.channel} de cette marque`); if (a.mode === 'api' && a.formats?.length && !a.formats.includes(c.format)) bad(`Le format « ${c.format} » n’est pas validé pour ce compte`); if (a.mode === 'api') { const wrong = checkPost(c, mediaOf(c).map((i) => byId(this.db.files, i))); if (wrong.length) bad(wrong.join('. ')); } p = { status: to, prompted: false, error: null, maybeSent: false }; }
     else if (to === 'annuler') { this.team(u); from('programme', 'echec'); p = { status: 'approuve', error: null }; }
     else if (to === 'publie') { this.team(u); from('approuve', 'programme', 'echec'); if (!/^https?:\/\/\S+$/.test(link || '')) bad('Collez le lien du post publié : il sert de preuve'); p = { status: to, link, publishedAt: this.now, manual: true, error: null, sharedAt: c.sharedAt || this.now }; }
     else bad('Changement inconnu');
@@ -388,10 +399,27 @@ const ACTIONS = {
   generate: later(async function (u, { ids, what = 'legende' }) {
     this.team(u); if (!this.env.ai) bad('L’IA n’est pas configurée : ajoutez la clé dans Paramètres'); const list = (ids || []).slice(0, 20).map((i) => this.get(u, 'contents', i)); const out = [];
     for (const c of list) { if (['publie', 'en_envoi', 'programme', 'approuve'].includes(c.status)) { out.push({ id: c.id, error: 'Contenu déjà approuvé' }); continue; } const b = byId(this.db.brands, c.brandId); const m = byId(this.db.missions, c.missionId);
-      const prompt = `Tu écris pour une agence de communication d’Abidjan. Marque : ${b.name}.\nTon : ${b.tone || 'non précisé'}.\nCharte et règles : ${b.guidelines || 'non précisées'}.\nAudience : ${b.audience || 'non précisée'}.\nBrief de la mission : ${JSON.stringify(m.brief || {})}.\nPost à écrire : ${c.theme}. Consignes : ${c.brief || 'aucune'}. Canal : ${c.channel}, format : ${c.format}, date : ${c.date || 'libre'}.\nN’invente ni prix, ni chiffre, ni offre, ni témoignage. ${what === 'idees' ? 'Propose 3 angles différents.' : 'Écris une légende prête à publier adaptée au canal et deux variantes courtes.'}\nRéponds uniquement avec un objet JSON : {"caption": "légende", "variants": ["...", "..."], "headline": "texte du visuel, 7 mots maximum"}`;
+      const prompt = `Tu écris pour une agence de communication d’Abidjan. Marque : ${b.name}.\n${styleText(b)}\nBrief de la mission : ${JSON.stringify(m.brief || {})}.\nPost à écrire : ${c.theme}. Consignes : ${c.brief || 'aucune'}. Canal : ${c.channel}, format : ${c.format}, date : ${c.date || 'libre'}.\nN’invente ni prix, ni chiffre, ni offre, ni témoignage. ${what === 'idees' ? 'Propose 3 angles différents.' : 'Écris une légende prête à publier adaptée au canal et deux variantes courtes.'}\nRéponds uniquement avec un objet JSON : {"caption": "légende", "variants": ["...", "..."], "headline": "texte du visuel, 7 mots maximum"}`;
       try { const r = parseJson(await this.env.ai(prompt)); if (typeof r.caption !== 'string') throw new Error('Réponse illisible'); this.tx(() => { const now = byId(this.db.contents, c.id); this.set('contents', c.id, { caption: what === 'idees' || now.caption ? now.caption || '' : r.caption.slice(0, 5000), suggestions: [r.caption, ...(Array.isArray(r.variants) ? r.variants : [])].map(String).slice(0, 5), headline: String(r.headline || c.theme).slice(0, 90) }); }); out.push({ id: c.id, ok: true }); } catch (e) { out.push({ id: c.id, error: e.message }); } }
     return out;
   }),
+  // Images dans le style de la marque. Elles restent des propositions : rien n'est publié sans validation.
+  generateImage: later(async function (u, { id, scene, count = 2, size = 'portrait', designId }) {
+    this.team(u); if (!this.env.image) bad('Les images IA ne sont pas configurées : ajoutez la clé Google dans Paramètres'); const c = this.get(u, 'contents', id); if (['publie', 'en_envoi'].includes(c.status)) bad('Ce contenu est déjà publié'); if (!SIZES[size]) bad('Format inconnu'); const b = byId(this.db.brands, c.brandId);
+    const n = Math.min(4, Math.max(1, Math.round(Number(count)) || 1)), refs = (b.refIds || []).map((i) => byId(this.db.files, i)).filter((f) => /^image\/(jpeg|png|webp)$/.test(f?.mime)); const text = String(scene || '').trim().slice(0, 3000) || [c.theme, c.brief].filter(Boolean).join('. ');
+    const made = await this.env.image({ prompt: imagePrompt({ brand: b, content: c, scene: text, refs: refs.length, size, design: byId(this.db.designs, designId) || PRESETS[designId] }), refs, ratio: SIZES[size].r, count: n, brand: b }); if (!made.length) bad('Aucune image reçue, réessayez');
+    return this.tx(() => { const files = made.map((f) => this.add('files', { ...f, ai: true, createdBy: u.id })); const now = byId(this.db.contents, id); if (!now) bad('Ce contenu a été supprimé'); this.set('contents', id, { imageIds: [...(now.imageIds || []), ...files.map((f) => f.id)].slice(-16) }); this.audit(u, `${files.length} image(s) IA générée(s)`, 'contents', id, c.theme); return files.map((f) => f.id); });
+  }),
+  canvaTemplates: later(async function (u) { this.team(u); if (!this.env.canva) bad('Canva n’est pas relié : connectez-le dans Paramètres'); return this.env.canva.templates(); }),
+  canvaFields: later(async function (u, { templateId }) { this.team(u); if (!this.env.canva) bad('Canva n’est pas relié'); return this.env.canva.fields(String(templateId)); }),
+  canvaFill: later(async function (u, { id, templateId, values, size = 'portrait' }) {
+    this.team(u); if (!this.env.canva) bad('Canva n’est pas relié'); const c = this.get(u, 'contents', id); if (['publie', 'en_envoi'].includes(c.status)) bad('Ce contenu est déjà publié'); if (!SIZES[size]) bad('Format inconnu'); const v = {};
+    for (const [k, x] of Object.entries(values || {}).slice(0, 60)) if (x?.type === 'image') { if (x.fileId) v[k] = { type: 'image', file: this.get(u, 'files', x.fileId) }; } else if (x?.text) v[k] = { type: 'text', text: String(x.text).slice(0, 3000) };
+    if (!Object.keys(v).length) bad('Remplissez au moins un champ'); const f = await this.env.canva.fill({ templateId: String(templateId), values: v, size: SIZES[size], brand: byId(this.db.brands, c.brandId) }); return this.tx(() => { const d = this.add('files', { ...f, createdBy: u.id }); this.audit(u, 'Visuel créé dans Canva', 'contents', id, c.theme); return d; });
+  }),
+  // Réglages que TikTok autorise pour ce compte (exigés à l'écran avant chaque publication).
+  creatorInfo: later(async function (u, { accountId }) { this.team(u); const a = this.get(u, 'accounts', accountId); if (a.channel !== 'TikTok' || !this.env.creator) bad('Compte TikTok introuvable'); return this.env.creator(byId(this.db.accounts, a.id)); }),
+  disconnect(u, { what, accountId }) { if (u.role !== 'direction') no(); if (what === 'canva') { const { token, refresh, expiresAt, connectedAt, ...k } = this.cfg.canva || {}; this.set('settings', 'main', { canva: k }); this.env.settingsChanged?.(); } else { this.get(u, 'accounts', accountId); this.set('accounts', accountId, { token: null, refresh: null, expiresAt: null }); } this.audit(u, 'Connexion retirée', 'settings', 'main', what || ''); },
   draftStrategy: later(async function (u, { id }) { this.team(u); if (!this.env.ai) bad('L’IA n’est pas configurée : ajoutez la clé dans Paramètres'); const s = this.get(u, 'strategies', id), m = byId(this.db.missions, s.missionId), b = byId(this.db.brands, m.brandId); if (s.status !== 'brouillon') bad('Seul un brouillon peut être complété'); const r = parseJson(await this.env.ai(`Tu es stratège en communication digitale à Abidjan. Marque : ${b?.name || m.name}. Ton : ${b?.tone || ''}. Audience : ${b?.audience || ''}. Brief : ${JSON.stringify(m.brief || {})}.\nComplète uniquement les rubriques vides de cette stratégie : ${JSON.stringify(s.sections)}.\nÉcris court et concret. Ne donne aucun chiffre absent du brief : écris « à confirmer ».\nRéponds uniquement avec un objet JSON {"sections":[{"title":"...","body":"..."}]} avec les mêmes titres.`)); return this.tx(() => this.set('strategies', id, { sections: s.sections.map((x) => (x.body ? x : { ...x, body: String((r.sections || []).find((y) => y.title === x.title)?.body || '') })) })); }),
   useTemplate(u, { id, missionId }) { this.team(u); const t = this.get(u, 'templates', id), m = this.get(u, 'missions', missionId), b = byId(this.db.brands, m.brandId), c = byId(this.db.clients, m.clientId); const fill = (s) => String(s || '').replaceAll('{client}', c?.name || '').replaceAll('{marque}', b?.name || '').replaceAll('{mission}', m.name).replaceAll('{ton}', b?.tone || '').replaceAll('{audience}', m.brief?.audiences || b?.audience || '').replaceAll('{objectifs}', m.brief?.objectifs || '').replaceAll('{budget}', m.brief?.budget || ''); const sections = (t.sections || []).map((s) => ({ title: s.title, body: fill(s.body) })); if (t.type === 'strategie') return this.add('strategies', { missionId, title: `Stratégie digitale : ${b?.name || m.name}`, sections, status: 'brouillon', version: 1, versions: [], shared: false, createdBy: u.id }); return this.add('documents', { name: `${t.name} : ${b?.name || m.name}`, type: t.type === 'brief' ? 'Brief' : 'Autre', missionId, clientId: m.clientId, brandId: m.brandId, text: sections.map((s) => `${s.title}\n${s.body}`).join('\n\n'), versions: t.fileId ? [{ fileId: t.fileId, at: this.now, by: u.name }] : [], shared: false, approval: 'aucune', createdBy: u.id }); },
   strategyMove(u, { id, to, comment }) { const s = this.get(u, 'strategies', id), m = byId(this.db.missions, s.missionId); if (to === 'en_validation') { this.team(u); if (s.status === 'approuve') bad('Déjà approuvée'); this.set('strategies', id, { status: to, shared: true }); this.notify(this.clientUsers(m.brandId, true), `Stratégie à valider : ${s.title}`, 'livrables', { clientId: m.clientId }); } else { if (u.role !== 'client_approbateur') no('La validation revient au client approbateur'); if (s.status !== 'en_validation') bad('Cette stratégie n’attend pas de validation'); if (to === 'a_corriger' && !comment) bad('Précisez la correction attendue'); if (!['approuve', 'a_corriger'].includes(to)) bad('Changement inconnu'); this.set('strategies', id, { status: to, comments: [...(s.comments || []), { at: this.now, by: u.name, text: comment || 'Approuvée' }] }); this.notify(this.missionTeam(m), `${to === 'approuve' ? 'Stratégie approuvée' : 'Stratégie à corriger'} : ${s.title}`, `mission-${m.id}`); } this.audit(u, `Stratégie : ${to}`, 'strategies', id, s.title); },
@@ -400,7 +428,7 @@ const ACTIONS = {
   shareContent(u, { id, on }) { this.team(u); const c = this.get(u, 'contents', id); if (!on && c.status === 'en_validation' && this.needsClient(c)) bad('Ce contenu attend la validation du client'); this.set('contents', id, { sharedAt: on ? this.now : null }); },
   invite(u, { id }) { if (u.role !== 'direction') no(); const x = this.get(u, 'users', id); const { token, hash } = this.env.token(); this.set('users', id, { invite: { hash, until: addDays(this.today, 7) } }); this.audit(u, 'Invitation', 'users', id, x.name); return { path: `/#invitation-${token}`, email: x.email }; },
   saveSettings(u, { patch }) {
-    if (u.role !== 'direction') no(); const out = {}; const allowed = ['company', 'invoice', 'reminders', 'hourly', 'plans', 'opening', 'profitTaxRate', 'marginThreshold', 'smtp', 'imap', 'whatsapp', 'anthropic']; for (const [k, v] of Object.entries(patch || {})) { if (!allowed.includes(k)) continue; if (v && typeof v === 'object' && !Array.isArray(v)) { const o = { ...this.cfg[k] }; for (const [n, x] of Object.entries(v)) if (x !== '••••••') o[n] = x; out[k] = o; } else out[k] = v; }
+    if (u.role !== 'direction') no(); const out = {}; const allowed = ['company', 'invoice', 'reminders', 'hourly', 'plans', 'opening', 'profitTaxRate', 'marginThreshold', ...CONNECT]; for (const [k, v] of Object.entries(patch || {})) { if (!allowed.includes(k)) continue; if (v && typeof v === 'object' && !Array.isArray(v)) { const o = { ...this.cfg[k] }; for (const [n, x] of Object.entries(v)) if (x !== '••••••' && !(CONNECT.includes(k) && ['refresh', 'expiresAt', 'connectedAt'].includes(n)) && !(k === 'canva' && n === 'token')) o[n] = x; out[k] = o; } else out[k] = v; }
     for (const f of ['quoteFormat', 'invoiceFormat', 'creditFormat']) if (out.invoice?.[f] && !/\{0+\}/.test(out.invoice[f])) bad('Chaque format de numéro doit contenir un compteur, par exemple {000}'); if (out.invoice && [out.invoice.invoiceFormat, out.invoice.creditFormat].some((x) => x && !x.includes('{AAAA}'))) bad('Les numéros de facture doivent contenir {AAAA} : le compteur repart chaque année'); this.set('settings', 'main', out); this.audit(u, 'Paramètres modifiés', 'settings', 'main', Object.keys(out).join(', ')); this.env.settingsChanged?.();
   },
 };

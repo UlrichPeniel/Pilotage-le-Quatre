@@ -3,21 +3,14 @@ import nodemailer from 'nodemailer';
 import { ImapFlow } from 'imapflow';
 import { simpleParser } from 'mailparser';
 import Anthropic from '@anthropic-ai/sdk';
+import { AppError } from '../core/app.js';
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import { NETWORKS } from '../core/rules.js';
+import { GRAPH, post } from './http.js';
+import { publisher, creatorInfo } from './publish.js';
+import { gemini, canva } from './visuals.js';
 
-const GRAPH = 'https://graph.facebook.com/v26.0';
-const LINKEDIN_VERSION = process.env.LINKEDIN_VERSION || '202611';
-const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-
-// final : appel qui met le post en ligne. Si la réponse se perd, on ne sait pas s'il est parti.
-async function call(url, opt = {}, final = false) {
-  let r; try { r = await fetch(url, { ...opt, signal: AbortSignal.timeout(45000) }); } catch (e) { throw Object.assign(new Error('Le service ne répond pas'), { uncertain: final }); }
-  const t = await r.text(); let j = {}; try { j = t ? JSON.parse(t) : {}; } catch { /* réponse non JSON */ }
-  if (!r.ok) throw Object.assign(new Error(j.error?.error_user_msg || j.error?.message || j.message || `Refus du service (${r.status})`), { uncertain: final && r.status >= 500 }); return { j, headers: r.headers };
-}
-const post = (url, body, token, final) => call(url, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify(body) }, final);
-
-export function connectors(env, app, store) {
+export function connectors(env, app, store, auth) {
   const cfg = () => app().cfg;
   const refresh = () => {
     const c = cfg(); const s = c.smtp || {}, w = c.whatsapp || {}, key = c.anthropic?.key || process.env.ANTHROPIC_API_KEY;
@@ -30,30 +23,24 @@ export function connectors(env, app, store) {
         if (r.stop_reason === 'refusal') throw new Error('L’IA a refusé cette demande : reformulez le brief'); if (r.stop_reason === 'max_tokens') throw new Error('Réponse trop longue : raccourcissez la demande'); return r.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
       } catch (e) { if (e instanceof Anthropic.AuthenticationError) throw new Error('Clé IA refusée : vérifiez Paramètres'); if (e instanceof Anthropic.RateLimitError) throw new Error('Limite d’usage de l’IA atteinte, réessayez plus tard'); if (e instanceof Anthropic.APIConnectionError) throw new Error('Service IA injoignable'); throw e; }
     } : null;
+    const google = c.images?.key || process.env.GEMINI_API_KEY, read = (id) => store.readFile(id);
+    // Un message d'erreur d'un service extérieur est montré tel quel à la personne.
+    const say = async (fn) => { try { return await fn(); } catch (e) { throw e instanceof AppError ? e : new AppError(e.message); } };
+    const keep = async ({ mime, raw }, name) => { const id = env.id(); await store.writeFile(id, raw, mime); return { id, name: `${name}.${mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg'}`, mime, size: raw.length }; };
+    env.image = google ? (x) => say(() => store.outside(async () => Promise.all((await gemini({ key: google, model: c.images?.model || undefined, read })(x)).map((f, i) => keep(f, `image-ia-${i + 1}`))))) : null;
+    const cv = (fn) => say(async () => { const { token } = await auth.fresh('canva'); return store.outside(() => fn(canva({ token, read }))); });
+    env.canva = c.canva?.token ? { templates: () => cv((x) => x.templates()), fields: (id) => cv((x) => x.fields(id)), fill: (p) => cv(async (x) => keep(await x.fill(p), 'visuel-canva')) } : null;
     // Les appels lents ne bloquent pas les autres utilisateurs.
     for (const k of ['mail', 'whatsapp', 'ai']) if (env[k]) { const f = env[k]; env[k] = (...a) => store.outside(() => f(...a)); }
   };
   env.settingsChanged = refresh;
-  env.status = () => ({ mail: !!env.mail, whatsapp: !!env.whatsapp, ai: !!env.ai, publish: true, imap: !!cfg().imap?.host });
+  env.status = () => ({ mail: !!env.mail, whatsapp: !!env.whatsapp, ai: !!env.ai, image: !!env.image, canva: !!env.canva, publish: true, imap: !!cfg().imap?.host });
 
-  const publish = async ({ content: c, account: a, file }) => {
-    if (!a?.token || !a.externalId) throw new Error('Compte non connecté : ajoutez l’identifiant et le jeton du compte'); const text = c.caption || ''; const id = encodeURIComponent(a.externalId); if (!['Image', 'Texte'].includes(c.format)) throw new Error(`Le format « ${c.format} » n’est pas encore publié automatiquement : passez ce compte en publication manuelle`);
-    if (c.format === 'Image' && !file) throw new Error('Ajoutez un visuel'); const pic = c.format === 'Image' ? file : null;
-    if (c.channel === 'Facebook') { if (pic) { const f = new FormData(); f.set('message', text); f.set('source', new Blob([await store.readFile(pic.id)], { type: pic.mime }), pic.name); const { j } = await call(`${GRAPH}/${id}/photos`, { method: 'POST', headers: { authorization: `Bearer ${a.token}` }, body: f }, true); return { id: j.post_id || j.id, link: `https://www.facebook.com/${j.post_id || j.id}` }; } const { j } = await post(`${GRAPH}/${id}/feed`, { message: text }, a.token, true); return { id: j.id, link: `https://www.facebook.com/${j.id}` }; }
-    if (c.channel === 'Instagram') {
-      if (!pic) throw new Error('Instagram exige un visuel'); if (pic.mime !== 'image/jpeg') throw new Error('Instagram exige une image JPEG'); const { j } = await post(`${GRAPH}/${id}/media`, { image_url: await env.publicFile(pic), caption: text }, a.token); const h = { headers: { authorization: `Bearer ${a.token}` } };
-      for (let i = 0; ; i++) { const s = (await call(`${GRAPH}/${j.id}?fields=status_code`, h)).j.status_code; if (s === 'FINISHED') break; if (s === 'ERROR' || s === 'EXPIRED') throw new Error('Instagram n’a pas accepté l’image'); if (i > 20) throw new Error('Instagram met trop de temps à préparer l’image'); await wait(3000); }
-      const pub = (await post(`${GRAPH}/${id}/media_publish`, { creation_id: j.id }, a.token, true)).j; let link = null; try { link = (await call(`${GRAPH}/${pub.id}?fields=permalink`, h)).j.permalink; } catch { /* le post est en ligne, seul le lien manque */ } return { id: pub.id, link };
-    }
-    if (c.channel === 'LinkedIn') {
-      const h = { authorization: `Bearer ${a.token}`, 'content-type': 'application/json', 'LinkedIn-Version': LINKEDIN_VERSION, 'X-Restli-Protocol-Version': '2.0.0' }; const author = a.externalId.startsWith('urn:') ? a.externalId : `urn:li:organization:${a.externalId}`; let media;
-      if (pic) { const { j } = await call('https://api.linkedin.com/rest/images?action=initializeUpload', { method: 'POST', headers: h, body: JSON.stringify({ initializeUploadRequest: { owner: author } }) }); await call(j.value.uploadUrl, { method: 'PUT', headers: { authorization: h.authorization, 'content-type': pic.mime }, body: await store.readFile(pic.id) }); media = { id: j.value.image, altText: c.theme }; }
-      const { headers } = await call('https://api.linkedin.com/rest/posts', { method: 'POST', headers: h, body: JSON.stringify({ author, commentary: text.replace(/[\\|{}@[\]()<>#*_~]/g, '\\$&'), visibility: 'PUBLIC', distribution: { feedDistribution: 'MAIN_FEED', targetEntities: [], thirdPartyDistributionChannels: [] }, ...(media ? { content: { media } } : {}), lifecycleState: 'PUBLISHED', isReshareDisabledByAuthor: false }) }, true); const urn = headers.get('x-restli-id'); return { id: urn, link: urn ? `https://www.linkedin.com/feed/update/${urn}` : null };
-    }
-    throw new Error(`${c.channel} se publie à la main pour l’instant`);
-  };
-
-  env.publish = (x) => store.outside(() => publish(x));
+  const publish = publisher({ read: (id) => store.readFile(id), publicFile: (f) => env.publicFile(f), ownFile: (f) => env.ownFile(f) });
+  // Le jeton est renouvelé avant de libérer la base ; l'envoi, plus long, se fait ensuite.
+  const ready = async (a) => { const via = NETWORKS[a?.channel]?.oauth; return via && a.token ? auth.fresh(via, a.id) : a; };
+  env.publish = async (x) => { const account = await ready(x.account); return store.outside(() => publish({ ...x, account })); };
+  env.creator = async (a) => { const t = await ready(a); if (!t.token) throw new AppError('Reliez d’abord ce compte TikTok dans Paramètres'); return store.outside(() => creatorInfo(t.token).catch((e) => { throw new AppError(`TikTok : ${e.message}`); })); };
 
   const receive = (match, m) => { const A = app(); const c = A.db.clients.find(match) || A.db.clients.find((x) => x.id === A.db.contacts.find(match)?.clientId); if (!c || A.db.messages.some((x) => x.extId === m.extId)) return; A.tx(() => { A.add('messages', { clientId: c.id, text: m.text.slice(0, 20000), author: m.author, userId: null, fromClient: true, internal: false, fileIds: [], at: m.at, via: m.via, extId: m.extId }); A.notify(A.bosses(), `Réponse de ${c.name} par ${m.via}`, 'messages', { clientId: c.id }); }); };
   const digits = (s) => String(s || '').replace(/\D/g, '');
