@@ -3,12 +3,16 @@ import { waitUntil } from '@vercel/functions';
 import { cloud } from '../server/index.js';
 import { CloudStore } from '../server/store-cloud.js';
 
+// L'intégration de la base peut préfixer le nom de la variable : on retient la première adresse Postgres, de préférence groupée.
+const database = () => { const e = process.env; if (e.DATABASE_URL || e.POSTGRES_URL) return e.DATABASE_URL || e.POSTGRES_URL; const l = Object.keys(e).filter((k) => /^postgres(ql)?:\/\//.test(e[k])).sort(); return e[l.find((k) => !/UNPOOLED|NON_POOLING|NO_SSL|PRISMA/.test(k)) || l[0]]; };
+const blobEnv = () => { const e = process.env; for (const n of ['BLOB_READ_WRITE_TOKEN', 'BLOB_STORE_ID']) { const k = Object.keys(e).find((x) => x.endsWith(n)); if (k && !e[n]) e[n] = e[k]; } return e.BLOB_READ_WRITE_TOKEN || e.BLOB_STORE_ID; };
+
 let ready;
 function boot() {
-  const url = process.env.DATABASE_URL || process.env.POSTGRES_URL, secret = process.env.APP_SECRET;
+  const url = database(), secret = process.env.APP_SECRET;
   if (!url) throw new Error('Base de données absente : reliez une base Postgres au projet dans Vercel, puis redéployez');
   if (!secret || secret.length < 16) throw new Error('Variable APP_SECRET absente ou trop courte (16 caractères au minimum)');
-  if (!process.env.BLOB_STORE_ID && !process.env.BLOB_READ_WRITE_TOKEN) throw new Error('Stockage des fichiers absent : reliez un espace Blob privé au projet dans Vercel, puis redéployez');
+  if (!blobEnv()) throw new Error('Stockage des fichiers absent : reliez un espace Blob privé au projet dans Vercel, puis redéployez');
   const host = process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL;
   return cloud({ store: new CloudStore({ url, secret }), baseUrl: process.env.BASE_URL || `https://${host}`, setupCode: process.env.SETUP_CODE || secret, seedDemo: process.env.DEMO_DATA === '1' });
 }
