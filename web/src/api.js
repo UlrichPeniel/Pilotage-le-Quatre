@@ -4,9 +4,16 @@ async function http(path, body, extra = {}) {
   let r; try { r = await fetch('/api' + path, body === undefined ? { headers: H } : { method: 'POST', headers: { ...H, 'content-type': 'application/json', ...extra }, body: body instanceof Blob ? body : JSON.stringify(body) }); } catch { throw new Error('Connexion au serveur perdue'); }
   const j = await r.json().catch(() => ({})); if (!r.ok) throw Object.assign(new Error(j.error || 'Erreur'), { status: r.status }); return j;
 }
+// En ligne, un gros fichier va directement au stockage : la fonction serveur n'accepte que 4,5 Mo.
+let direct; async function sendFile(f) {
+  direct ??= (await http('/hello')).direct; const mime = f.type || 'application/octet-stream';
+  if (!direct || f.size < 4e6) return http(`/files?name=${encodeURIComponent(f.name)}`, f, { 'content-type': mime });
+  const t = await http('/files/adresse', { mime, size: f.size }); const r = await fetch(t.url, { method: 'PUT', headers: { 'content-type': t.mime }, body: f }).catch(() => null); if (!r?.ok) throw new Error('Envoi du fichier interrompu, réessayez');
+  return http('/files/depot', { id: t.id, mime: t.mime, ticket: t.ticket, name: f.name });
+}
 const server = {
   hello: () => http('/hello'), state: (v) => http(`/state?v=${v || ''}`), do: (op, coll, id, data) => http('/do', { op, coll, id, data }), auth: (path, b) => http(path, b),
-  upload: (f) => http(`/files?name=${encodeURIComponent(f.name)}`, f, { 'content-type': f.type || 'application/octet-stream' }), url: (id, dl) => `/api/files/${id}${dl ? '?dl' : ''}`,
+upload: sendFile, url: (id, dl) => `/api/files/${id}${dl ? '?dl' : ''}`,
   save: async (name, data) => { const u = URL.createObjectURL(new Blob([data])); const a = document.createElement('a'); a.href = u; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(u), 1e4); }, open: (id) => window.open(`/api/files/${id}`, '_blank', 'noopener'),
 };
 async function demoApi() {

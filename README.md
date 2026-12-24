@@ -2,6 +2,18 @@
 
 Logiciel de gestion de l'agence et espace client. Un serveur Node.js, une base SQLite dans un seul dossier, aucune dépendance à un service extérieur pour démarrer.
 
+## Mettre en ligne sur Vercel
+
+1. Dans Vercel, importez le dépôt GitHub `Pilotage-le-Quatre`. Avant de cliquer sur « Deploy », ajoutez la variable `APP_SECRET` : une longue phrase inventée par vous (16 caractères au minimum). Conservez-la : elle chiffre les mots de passe et jetons enregistrés, et sert de code pour la première installation. La changer plus tard rend ces réglages illisibles.
+2. Dans l'onglet « Storage » du projet, créez une base Postgres **Neon** (région Frankfurt) puis un espace **Blob** en accès **Private**, et reliez les deux au projet.
+3. Dans « Deployments », relancez le dernier déploiement (« Redeploy »).
+4. Ouvrez l'adresse du site et créez le compte de direction. Le code d'installation est votre `APP_SECRET`.
+
+À savoir :
+- La formule gratuite de Vercel n'autorise qu'un passage automatique par jour. Les posts programmés et les relances partent aussi dès que quelqu'un a le logiciel ouvert. Pour un envoi à la minute, même quand personne n'est connecté, il faut la formule Pro et remplacer `0 6 * * *` par `* * * * *` dans `vercel.json`.
+- Domaine personnel : ajoutez-le dans Vercel, puis créez la variable `BASE_URL` avec l'adresse complète.
+- Données fictives pour essayer : variable `DEMO_DATA` à `1` avant la première ouverture (mot de passe « demonstration »). Ne l'utilisez pas sur l'adresse définitive.
+
 ## Essayer sur un ordinateur
 
 Il faut Node.js 22.13 ou plus récent.
