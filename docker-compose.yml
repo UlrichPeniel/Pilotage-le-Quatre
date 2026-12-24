@@ -1,0 +1,20 @@
+services:
+  pilotage:
+    build: .
+    restart: unless-stopped
+    environment:
+      BASE_URL: https://${DOMAINE:?Indiquez votre domaine dans le fichier .env}
+      TRUST_PROXY: "1"
+    volumes:
+      - donnees:/data
+  https:
+    image: caddy:2
+    restart: unless-stopped
+    command: caddy reverse-proxy --from ${DOMAINE} --to pilotage:3000
+    ports: ["80:80", "443:443"]
+    volumes:
+      - caddy:/data
+    depends_on: [pilotage]
+volumes:
+  donnees:
+  caddy:

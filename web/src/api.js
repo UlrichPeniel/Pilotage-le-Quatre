@@ -1,0 +1,26 @@
+// Deux façons de parler au cœur métier : le serveur, ou l'aperçu de démonstration qui tourne dans la page.
+const H = { 'x-le-quatre': '1' };
+async function http(path, body, extra = {}) {
+  let r; try { r = await fetch('/api' + path, body === undefined ? { headers: H } : { method: 'POST', headers: { ...H, 'content-type': 'application/json', ...extra }, body: body instanceof Blob ? body : JSON.stringify(body) }); } catch { throw new Error('Connexion au serveur perdue'); }
+  const j = await r.json().catch(() => ({})); if (!r.ok) throw Object.assign(new Error(j.error || 'Erreur'), { status: r.status }); return j;
+}
+const server = {
+  hello: () => http('/hello'), state: (v) => http(`/state?v=${v || ''}`), do: (op, coll, id, data) => http('/do', { op, coll, id, data }), auth: (path, b) => http(path, b),
+  upload: (f) => http(`/files?name=${encodeURIComponent(f.name)}`, f, { 'content-type': f.type || 'application/octet-stream' }), url: (id, dl) => `/api/files/${id}${dl ? '?dl' : ''}`,
+  save: async (name, data) => { const u = URL.createObjectURL(new Blob([data])); const a = document.createElement('a'); a.href = u; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(u), 1e4); }, open: (id) => window.open(`/api/files/${id}`, '_blank', 'noopener'),
+};
+async function demoApi() {
+  const [{ App }, { demo }] = await Promise.all([import('../../core/app.js'), import('../../core/seed.js')]); let n = 0; const id = () => `d${(++n).toString(36)}${Math.random().toString(36).slice(2, 8)}`; const blobs = new Map(); const now = () => new Date().toISOString();
+  const env = { demo: true, now, id, token: () => ({ token: id() + id(), hash: '' }), status: () => ({ mail: true, whatsapp: true, ai: !!env.ai, publish: true }), mail: async () => ({ id: id() }), whatsapp: async () => ({ id: id() }), publish: async () => { await new Promise((r) => setTimeout(r, 700)); return { id: id(), simulated: true }; } };
+  const app = new App(demo(now().slice(0, 10), id), env); let me = app.db.users.find((u) => u.role === 'direction').id; const cap = (k) => (window.claude?.use ? window.claude.use(k).catch(() => null) : Promise.resolve(null));
+  cap('sample').then((s) => { if (s) { env.ai = async (p) => { try { return (await s(p)).text; } catch (e) { throw new Error(e.code === 'rate_limited' ? 'Limite d’usage atteinte, réessayez plus tard' : 'Génération refusée ou indisponible'); } }; app.rev++; } }); const user = () => app.db.users.find((u) => u.id === me); const st = () => ({ ...app.state(user()), v: `${app.rev}-${me}`, people: app.db.users.filter((u) => u.active).map((u) => ({ id: u.id, name: u.name, role: u.role })) });
+  app.tick(); setInterval(() => app.tick(), 30000);
+  return {
+    demo: true, hello: async () => ({}), state: async (v) => (v === `${app.rev}-${me}` ? { same: true } : st()), as: (x) => { me = x; },
+    do: async (op, coll, i, data) => { const u = user(); const r = op === 'create' ? app.create(u, coll, data) : op === 'update' ? app.update(u, coll, i, data) : op === 'remove' ? app.remove(u, coll, i) : await app.act(u, op, data); return { result: r ?? null, state: st() }; },
+    upload: async (f) => { const d = app.tx(() => app.add('files', { name: f.name, mime: f.type, size: f.size, createdBy: me })); blobs.set(d.id, { f, u: URL.createObjectURL(f) }); return d; }, url: (i) => blobs.get(i)?.u || '',
+    save: async (name, data) => { const d = await cap('downloads'); if (d) { try { await d.save({ filename: name, data: new Blob([data]) }); } catch (e) { if (e.code !== 'declined') throw new Error('Téléchargement refusé'); } } else throw new Error('Le téléchargement n’est pas disponible dans cette vue'); }, open(i) { const b = blobs.get(i); if (b) this.save(b.f.name, b.f); },
+  };
+}
+export const api = __DEMO__ ? await demoApi() : server;
+export const DEMO = __DEMO__;
